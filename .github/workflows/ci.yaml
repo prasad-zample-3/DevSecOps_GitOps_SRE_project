@@ -1,0 +1,184 @@
+
+name: DevOps Task Board CI
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-quality:
+    name: Python lint and tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          
+
+      - name: Install CI tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest ruff bandit
+
+      - name: Check Python syntax
+        run: |
+          python -m compileall -q devops-task-board test
+
+      - name: Run Ruff lint
+        run: |
+          ruff check devops-task-board test
+
+      - name: Run unit tests
+        run: |
+          pytest -q
+
+  security:
+    name: Security scanning
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Bandit
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install bandit
+
+      - name: Run Bandit SAST
+        run: |
+          bandit -r devops-task-board -ll
+
+      - name: Validate Git history
+        run: |
+          git rev-parse --is-shallow-repository
+          git log -5 --oneline
+
+      - name: Install Gitleaks
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz \
+            -o /tmp/gitleaks.tar.gz
+
+          mkdir -p /tmp/gitleaks-bin
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp/gitleaks-bin
+
+          echo "/tmp/gitleaks-bin" >> "$GITHUB_PATH"
+
+      - name: Run Gitleaks secret scan
+        run: |
+          gitleaks version
+          gitleaks git \
+            --log-opts="--all" \
+            --redact \
+            --verbose \
+            --exit-code 1 \
+
+  docker-build-and-test:
+    name: Docker build, scan and smoke test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        run: |
+          docker buildx build \
+            --pull \
+            --load \
+            --tag devops-task-board:v1 \
+            .
+
+      - name: Scan Docker image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: devops-task-board:v1
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          scanners: vuln
+
+      - name: Run container
+        run: |
+          docker run -d \
+            --name task-board-ci \
+            --publish 8080:8080 \
+            devops-task-board:v1
+
+      - name: Validate application endpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cleanup() {
+            docker rm -f task-board-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          echo "Waiting for application startup..."
+
+          for attempt in {1..30}; do
+            if curl --fail --silent http://localhost:8080/healthcheck >/dev/null; then
+              echo "Application health check passed."
+              break
+            fi
+
+            if [ "$attempt" -eq 30 ]; then
+              echo "Application failed to become healthy."
+              docker logs task-board-ci
+              exit 1
+            fi
+
+            sleep 2
+          done
+
+          echo "Checking /healthcheck..."
+          curl --fail --show-error http://localhost:8080/healthcheck
+
+          echo "Checking /readyz..."
+          curl --fail --show-error http://localhost:8080/readyz
+
+          echo "Checking /api/tasks returns valid JSON..."
+          curl --fail --silent --show-error \
+            http://localhost:8080/api/tasks \
+            | python -c 'import json,sys; json.load(sys.stdin)'
+
+          echo "All container smoke tests passed."
