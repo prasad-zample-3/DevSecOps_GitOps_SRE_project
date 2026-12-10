@@ -63,6 +63,8 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -78,10 +80,30 @@ jobs:
         run: |
           bandit -r devops-task-board -ll
 
+      - name: Validate Git history
+        run: |
+          git rev-parse --is-shallow-repository
+          git log -5 --oneline
+
+      - name: Install Gitleaks
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz \
+            -o /tmp/gitleaks.tar.gz
+
+          mkdir -p /tmp/gitleaks-bin
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp/gitleaks-bin
+
+          echo "/tmp/gitleaks-bin" >> "$GITHUB_PATH"
+
       - name: Run Gitleaks secret scan
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gitleaks version
+          gitleaks git \
+            --log-opts="--all" \
+            --redact \
+            --verbose \
+            --exit-code 1 \
 
   docker-build-and-test:
     name: Docker build, scan and smoke test
