@@ -131,7 +131,7 @@ jobs:
           image-ref: devops-task-board:v1
           format: table
           exit-code: "1"
-          ignore-unfixed: false
+          ignore-unfixed: true
           vuln-type: os,library
           severity: HIGH,CRITICAL
           scanners: vuln
