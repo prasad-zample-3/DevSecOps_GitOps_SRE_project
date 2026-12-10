@@ -119,6 +119,7 @@ jobs:
       - name: Build Docker image
         run: |
           docker buildx build \
+            --pull \
             --load \
             --tag devops-task-board:v1 \
             .
