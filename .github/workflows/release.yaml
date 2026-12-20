@@ -9,17 +9,45 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  release:
-    name: Build and publish Docker image
+  detect-changes:
+    name: Detect release changes
 
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push'
 
     runs-on: ubuntu-latest
+
+    outputs:
+      release_required: ${{ steps.changes.outputs.release_required }}
+
+    steps:
+      - name: Checkout validated source code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Detect release changes
+        id: changes
+        run: |
+          bash scripts/detect-release-changes.sh \
+            "${{ github.event.workflow_run.head_sha }}"
+
+  release:
+    name: Build and publish Docker image
+
+    needs: detect-changes
+
+    if: needs.detect-changes.outputs.release_required == 'true'
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
 
     steps:
       - name: Checkout validated source code
